@@ -1,0 +1,113 @@
+include "model_data.h"
+#include <TensorFlowLite_ESP32.h>
+#include <esp_camera.h>
+#include "camera_pins.h"
+
+// === MODEL VARIABLES ===
+tflite::MicroInterpreter* interpreter = nullptr;
+TfLiteTensor* input = nullptr;
+TfLiteTensor* output = nullptr;
+
+constexpr int tensorArenaSize = 50 * 1024;
+uint8_t tensorArena[tensorArenaSize];
+
+// === CAMERA CONFIG ===
+camera_config_t config = {
+  .pin_pwdn = PWDN_GPIO_NUM,
+  .pin_reset = RESET_GPIO_NUM,
+  .pin_xclk = XCLK_GPIO_NUM,
+  .pin_sscb_sda = SIOD_GPIO_NUM,
+  .pin_sscb_scl = SIOC_GPIO_NUM,
+  .pin_d7 = Y9_GPIO_NUM,
+  .pin_d6 = Y8_GPIO_NUM,
+  .pin_d5 = Y7_GPIO_NUM,
+  .pin_d4 = Y6_GPIO_NUM,
+  .pin_d3 = Y5_GPIO_NUM,
+  .pin_d2 = Y4_GPIO_NUM,
+  .pin_d1 = Y3_GPIO_NUM,
+  .pin_d0 = Y2_GPIO_NUM,
+  .pin_vsync = VSYNC_GPIO_NUM,
+  .pin_href = HREF_GPIO_NUM,
+  .pin_pclk = PCLK_GPIO_NUM,
+  .xclk_freq_hz = 20000000,
+  .ledc_timer = LEDC_TIMER_0,
+  .ledc_channel = LEDC_CHANNEL_0,
+  .pixel_format = PIXFORMAT_RGB565,
+  .frame_size = FRAMESIZE_QQVGA,
+  .jpeg_quality = 12,
+  .fb_count = 1
+};
+
+void setup() {
+  Serial.begin(115200);
+  Serial.println("📸 Initializing camera...");
+  if (esp_camera_init(&config) != ESP_OK) {
+    Serial.println("❌ Camera init failed!");
+    return;
+  }
+
+  Serial.println("✅ Camera ready. Loading model...");
+
+  static tflite::MicroMutableOpResolver<5> resolver;
+  resolver.AddConv2D();
+  resolver.AddFullyConnected();
+  resolver.AddRelu();
+  resolver.AddReshape();
+  resolver.AddMean();
+
+  static tflite::MicroInterpreter static_interpreter(
+    tflite::GetModel(model_data),
+    resolver,
+    tensorArena,
+    tensorArenaSize
+  );
+  interpreter = &static_interpreter;
+
+  if (interpreter->AllocateTensors() != kTfLiteOk) {
+    Serial.println("❌ Tensor allocation failed!");
+    return;
+  }
+
+  input = interpreter->input(0);
+  output = interpreter->output(0);
+  Serial.println("✅ Model loaded!");
+}
+
+void loop() {
+  camera_fb_t* fb = esp_camera_fb_get();
+  if (!fb) {
+    Serial.println("❌ Camera capture failed");
+    return;
+  }
+
+  // Downscale and feed into model input (64x64)
+  // Simplified grayscale average
+  int input_width = 64, input_height = 64;
+  int step_x = fb->width / input_width;
+  int step_y = fb->height / input_height;
+
+  uint8_t* img = fb->buf;
+  for (int y = 0; y < input_height; y++) {
+    for (int x = 0; x < input_width; x++) {
+      int pos = (y * step_y * fb->width + x * step_x) * 2; // RGB565
+      uint8_t r = (img[pos] & 0xF8);
+      uint8_t g = ((img[pos] & 0x07) << 5) | ((img[pos + 1] & 0xE0) >> 3);
+      uint8_t b = (img[pos + 1] & 0x1F) << 3;
+      float gray = (r + g + b) / (3.0 * 255.0);
+      input->data.f[y * input_width + x] = gray;
+    }
+  }
+
+  esp_camera_fb_return(fb);
+
+  if (interpreter->Invoke() != kTfLiteOk) {
+    Serial.println("❌ Model inference failed!");
+    return;
+  }
+
+  float offset = output->data.f[0];
+  Serial.print("🧭 Lane offset: ");
+  Serial.println(offset, 3);
+
+  delay(500);
+}
