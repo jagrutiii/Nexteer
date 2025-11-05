@@ -1,0 +1,67 @@
+#include <WebServer.h>
+#include <WiFi.h>
+#include <esp32cam.h>
+#include <WiFiClient.h>
+#include <HTTPClient.h>
+
+const char* WIFI_SSID = "Airtel_Anandradha";
+const char* WIFI_PASS = "Deepshalu@7";
+const char* CAR_IP = "192.168.1.16";  // ESP32 Car IP
+
+WebServer server(80);
+static auto hiRes = esp32cam::Resolution::find(640, 480);
+
+int laneThreshold = 180;
+int driftThreshold = 3;
+
+void sendDriftAlert(String dir) {
+  HTTPClient http;
+  String url = "http://" + String(CAR_IP) + "/lane?drift=" + dir;
+  http.begin(url);
+  http.GET();
+  http.end();
+  Serial.println("Sent drift alert: " + dir);
+}
+
+void serveStream() {
+  WiFiClient client = server.client();
+  String response = "HTTP/1.1 200 OK\r\n";
+  response += "Content-Type: multipart/x-mixed-replace; boundary=frame\r\n\r\n";
+  server.sendContent(response);
+
+  while (client.connected()) {
+    auto frame = esp32cam::capture();
+    if (!frame) continue;
+
+    String header = "--frame\r\nContent-Type: image/jpeg\r\n\r\n";
+    server.sendContent(header);
+    client.write((char*)frame->data(), frame->size());
+    server.sendContent("\r\n");
+    frame.reset();
+  }
+}
+
+void setup() {
+  Serial.begin(115200);
+  using namespace esp32cam;
+  Config cfg;
+  cfg.setPins(pins::AiThinker);
+  cfg.setResolution(hiRes);
+  cfg.setBufferCount(2);
+  cfg.setJpeg(80);
+
+  bool ok = Camera.begin(cfg);
+  Serial.println(ok ? "CAMERA OK" : "CAMERA FAIL");
+
+  WiFi.begin(WIFI_SSID, WIFI_PASS);
+  while (WiFi.status() != WL_CONNECTED) delay(500);
+  Serial.print("ESP32-CAM IP: ");
+  Serial.println(WiFi.localIP());
+
+  server.on("/stream", serveStream);
+  server.begin();
+}
+
+void loop() {
+  server.handleClient();
+}
